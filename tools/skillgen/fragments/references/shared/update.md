@@ -12,7 +12,8 @@ import sys, json
 from graph_fy.detect import detect_incremental, save_manifest
 from pathlib import Path
 
-result = detect_incremental(Path('INPUT_PATH'))
+INPUT_PATH = Path('graph_fy_out/.graphify_root').read_text(encoding=\"utf-8-sig\").strip()
+result = detect_incremental(Path(INPUT_PATH))
 new_total = result.get('new_total', 0)
 print(json.dumps(result, indent=2, ensure_ascii=False))
 Path('graph_fy_out/.graphify_incremental.json').write_text(json.dumps(result, ensure_ascii=False), encoding=\"utf-8\")
@@ -92,6 +93,7 @@ from graph_fy.detect import save_manifest
 # Load new extraction and incremental state
 new_extraction = json.loads(Path('graph_fy_out/.graphify_extract.json').read_text(encoding=\"utf-8\"))
 incremental = json.loads(Path('graph_fy_out/.graphify_incremental.json').read_text(encoding=\"utf-8\"))
+INPUT_PATH = Path('graph_fy_out/.graphify_root').read_text(encoding=\"utf-8-sig\").strip()
 deleted = list(incremental.get('deleted_files', []))
 # prune_sources is ONLY for genuinely DELETED files. Changed/re-extracted files are
 # handled by build_merge's replace-on-re-extract (#1344): every source_file in
@@ -113,7 +115,7 @@ G = build_merge(
     [new_extraction],
     graph_path='graph_fy_out/graph.json',
     prune_sources=prune,
-    root='INPUT_PATH',
+    root=INPUT_PATH,
     directed=IS_DIRECTED,
 )
 print(f'[graph_fy update] Merged: {G.number_of_nodes()} nodes, {G.number_of_edges()} edges')
@@ -150,7 +152,7 @@ print(f'[graph_fy update] Merged extraction written ({len(merged_out[\"nodes\"])
 # is lost forever (#2015). Mirrors the library extract path
 # (cli._stamped_manifest_files + clear_semantic + scan_corpus).
 from graph_fy.cli import _stamped_manifest_files
-_manifest_files = _stamped_manifest_files(incremental['files'], new_extraction, Path('INPUT_PATH'))
+_manifest_files = _stamped_manifest_files(incremental['files'], new_extraction, Path(INPUT_PATH))
 # Changed semantic files dispatched this run but NOT stamped had their chunk fail
 # or be omitted; clear any stale semantic_hash so they are re-queued (#1948).
 _sem_types = ('document', 'paper', 'image')
@@ -160,7 +162,7 @@ _cleared = _dispatched - _stamped
 # scan_corpus = the RAW full corpus so in-root files newly excluded since last run
 # are dropped rather than masquerading as deletions; untouched rows preserved (#1908).
 _scan = {f for fl in incremental['files'].values() for f in fl}
-save_manifest(_manifest_files, root='INPUT_PATH', scan_corpus=_scan, clear_semantic=_cleared or None)
+save_manifest(_manifest_files, root=INPUT_PATH, scan_corpus=_scan, clear_semantic=_cleared or None)
 print('[graph_fy update] Manifest saved.')
 "
 ```

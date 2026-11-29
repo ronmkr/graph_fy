@@ -4,6 +4,12 @@ Full release notes with details on each version: [GitHub Releases](https://githu
 
 ## 0.3.1 (Unreleased)
 
+- Phase 1 Upstream Security, Supply-Chain & Packaging Hardening (`v0.9.104`–`v0.9.115`):
+  - **Out-of-Root & Forced-SMB Path Probe Guard** (`GHSA-g6c9-j4vm-mwq4`): Added `_safe_to_probe` and `_resolve_safe` in `graph_fy/extractors/bash.py` and `_is_unc_path` / `_linked_worktree_main_root` in `graph_fy/ignore.py` and `graph_fy/detect.py` to refuse UNC (`\\host\share`, `//host/share`) and out-of-tree paths before `resolve()` / `stat()`. Bumped `_AST_CACHE_SCHEMA` to `34`.
+  - **Thread-Isolated Active Scan Root** (`#3666`, `#4602`): Published the in-flight scan root on `graph_fy/extractors/base.py` using `contextvars.ContextVar` (`set_active_scan_root`, `active_scan_root`).
+  - **Skill Runbook Sidecar Scan-Root Hardening** (`#4762`): Replaced raw `'INPUT_PATH'` string literals in generated skill Python blocks (`graph_fy/skill*.md`, `graph_fy/skills/*/references/update.md`) with reads from the trusted `graph_fy_out/.graphify_root` sidecar.
+  - **Python & Dependency Security Floors** (`#5015`, `#5134`, `#5301`): Updated `requires-python = ">=3.11.5,<3.15"` and raised `pypdf>=6.21.4`.
+
 - Predictive Blast Radius & Supernode Pruning ([#54](https://github.com/ronmkr/graph_fy/issues/54)):
   - **Degree-Damped Reverse-BFS Traversal**: In `graph_fy/impact.py` (`compute_impact`), intermediate utility nodes with in-degree $\ge 100$ are automatically identified and damped, preventing ubiquitous utilities (`logger`, `Result`, `fmt`, `BaseEntity`) from flooding prompt context with 1,000+ low-signal callers.
   - **Domain Asset Preservation**: Prioritizes unit and integration tests (`_is_test_node`), API route endpoints (`_is_api_endpoint`), and direct callers before capping fanout to `max_supernode_fanout=25`.

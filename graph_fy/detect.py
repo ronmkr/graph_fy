@@ -544,6 +544,7 @@ from graph_fy.ignore import (
     _find_vcs_root,
     _path_identity,
     _git_tracked_path_keys,
+    _is_unc_path,
     _git_info_exclude,
     _warned_ignore_encodings,
     _read_ignore_text,
@@ -573,39 +574,64 @@ def _resolves_under_root(path: Path, root: Path) -> bool:
     return True
 
 
-def _is_redundant_git_worktree(dir_path: Path, root: Path) -> bool:
-    """Return True if dir_path is a linked git worktree whose main checkout is under root."""
+def _linked_worktree_main_root(directory: Path) -> Path | None:
+    """If ``directory`` is a linked git worktree, return its main repository root.
+
+    Refuses corpus-chosen UNC ``gitdir:`` / ``commondir`` paths before any stat
+    or resolve to prevent outbound SMB authentication coercion (GHSA-g6c9-j4vm-mwq4).
+    """
     try:
-        git_file = dir_path / ".git"
+        git_file = directory / ".git"
         if not git_file.is_file():
-            return False
+            return None
         content = git_file.read_text(encoding="utf-8", errors="replace").strip()
     except OSError:
-        return False
+        return None
     if not content.startswith("gitdir:"):
-        return False
-    gitdir_str = content[7:].strip()
-    gitdir_path = (dir_path / gitdir_str).resolve()
-    # Check commondir pointer inside worktree gitdir
-    common_dir_file = gitdir_path / "commondir"
+        return None
+    gd = Path(content[len("gitdir:"):].strip())
+    if _is_unc_path(gd):
+        return None
+    if not gd.is_absolute():
+        try:
+            gd = (directory / gd).resolve()
+        except OSError:
+            return None
+    if _is_unc_path(gd):
+        return None
+    common_dir_file = gd / "commondir"
     if common_dir_file.is_file():
         try:
-            commondir_str = common_dir_file.read_text(encoding="utf-8", errors="replace").strip()
-            main_dot_git = (gitdir_path / commondir_str).resolve()
-            main_checkout = main_dot_git.parent
-            if _resolves_under_root(main_checkout, root):
-                return True
+            cd_raw = common_dir_file.read_text(encoding="utf-8", errors="replace").strip()
         except OSError:
-            pass
-    parts = gitdir_path.parts
+            cd_raw = ""
+        if cd_raw:
+            cd = Path(cd_raw)
+            if _is_unc_path(cd):
+                return None
+            if not cd.is_absolute():
+                try:
+                    cd = (gd / cd).resolve()
+                except OSError:
+                    return None
+            if _is_unc_path(cd):
+                return None
+            return cd.parent
+    parts = gd.parts
     if "worktrees" in parts:
         wt_idx = parts.index("worktrees")
         if wt_idx >= 1:
             main_dot_git = Path(*parts[:wt_idx])
-            main_checkout = main_dot_git.parent if main_dot_git.name == ".git" else main_dot_git
-            if _resolves_under_root(main_checkout, root):
-                return True
-    return False
+            return main_dot_git.parent if main_dot_git.name == ".git" else main_dot_git
+    return None
+
+
+def _is_redundant_git_worktree(dir_path: Path, root: Path) -> bool:
+    """Return True if dir_path is a linked git worktree whose main checkout is under root."""
+    main_checkout = _linked_worktree_main_root(dir_path)
+    if main_checkout is None:
+        return False
+    return _resolves_under_root(main_checkout, root)
 
 
 def detect(root: Path, *, follow_symlinks: bool | None = None, google_workspace: bool | None = None, extra_excludes: list[str] | None = None, cache_root: Path | None = None, gitignore: bool = True) -> dict:

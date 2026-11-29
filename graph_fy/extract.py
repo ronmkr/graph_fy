@@ -907,14 +907,18 @@ _XAML_ACTIVE_EXTRACT_ROOT: Path | None = None
 
 def _safe_extract_with_xaml_root(extractor, path: Path, root: Path) -> dict:
     global _XAML_ACTIVE_EXTRACT_ROOT
+    from graph_fy.extractors.base import set_active_scan_root
     from graph_fy.extractors.xaml import set_active_extract_root
+    resolved_root = root.resolve()
     previous_root = _XAML_ACTIVE_EXTRACT_ROOT
-    _XAML_ACTIVE_EXTRACT_ROOT = root.resolve()
+    _XAML_ACTIVE_EXTRACT_ROOT = resolved_root
+    prev_scan_root = set_active_scan_root(resolved_root)
     set_active_extract_root(root)
     try:
         return _safe_extract(extractor, path)
     finally:
         _XAML_ACTIVE_EXTRACT_ROOT = previous_root
+        set_active_scan_root(prev_scan_root)
         set_active_extract_root(previous_root)
 
 

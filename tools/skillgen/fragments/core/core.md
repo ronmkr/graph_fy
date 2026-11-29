@@ -52,13 +52,14 @@ Only when path is one or more `https://github.com/...` URLs, or several subfolde
 ```bash
 $(cat graph_fy_out/.graphify_python) -c "
 import json; from pathlib import Path; from graph_fy.detect import detect
-res = detect(Path('INPUT_PATH'))
+INPUT_PATH = Path('graph_fy_out/.graphify_root').read_text(encoding=\"utf-8-sig\").strip()
+res = detect(Path(INPUT_PATH))
 Path('graph_fy_out/.graphify_detect.json').write_text(json.dumps(res, ensure_ascii=False), encoding=\"utf-8\")
 print(f'Detected {res[\"total_files\"]} files')
 "
 ```
 
-Replace INPUT_PATH with actual path. Silently summarize without printing raw JSON:
+The block reads the scan root from the trusted `graph_fy_out/.graphify_root` that Step 1 resolved, so there is no path to substitute. Silently summarize without printing raw JSON:
 ```
 Corpus: X files · ~Y words (code: N, docs: N, papers: N, images: N, video: N)
 ```
@@ -86,8 +87,9 @@ For any code files detected, run AST extraction:
 $(cat graph_fy_out/.graphify_python) -c "
 import json; from pathlib import Path; from graph_fy.extract import collect_files, extract
 detect = json.loads(Path('graph_fy_out/.graphify_detect.json').read_text(encoding=\"utf-8\"))
+INPUT_PATH = Path('graph_fy_out/.graphify_root').read_text(encoding=\"utf-8-sig\").strip()
 code_files = [p for f in detect.get('files', {}).get('code', []) for p in (collect_files(Path(f)) if Path(f).is_dir() else [Path(f)])]
-res = extract(code_files, cache_root=Path('INPUT_PATH')) if code_files else {'nodes':[], 'edges':[], 'input_tokens':0, 'output_tokens':0}
+res = extract(code_files, cache_root=Path(INPUT_PATH), root=Path(INPUT_PATH)) if code_files else {'nodes':[], 'edges':[], 'input_tokens':0, 'output_tokens':0}
 Path('graph_fy_out/.graphify_ast.json').write_text(json.dumps(res, indent=2, ensure_ascii=False), encoding=\"utf-8\")
 if code_files: print(f'AST: {len(res[\"nodes\"])} nodes, {len(res[\"edges\"])} edges')
 "
@@ -108,8 +110,9 @@ When non-code files exist, check cache first (`SPEC_PATH` is absolute path to `r
 $(cat graph_fy_out/.graphify_python) -c "
 import json; from pathlib import Path; from graph_fy.cache import check_semantic_cache
 detect = json.loads(Path('graph_fy_out/.graphify_detect.json').read_text(encoding=\"utf-8\"))
+INPUT_PATH = Path('graph_fy_out/.graphify_root').read_text(encoding=\"utf-8-sig\").strip()
 all_files = [f for cat in ('document', 'paper', 'image') for f in detect['files'].get(cat, [])]
-cn, ce, ch, uncached = check_semantic_cache(all_files, root='INPUT_PATH', prompt_file='SPEC_PATH')
+cn, ce, ch, uncached = check_semantic_cache(all_files, root=INPUT_PATH, prompt_file='SPEC_PATH')
 if cn or ce or ch:
     Path('graph_fy_out/.graphify_cached.json').write_text(json.dumps({'nodes': cn, 'edges': ce, 'hyperedges': ch}, ensure_ascii=False), encoding=\"utf-8\")
 else:
@@ -129,6 +132,7 @@ Wait for subagents. Combine chunks, save cache, and merge with cached results:
 ```bash
 $(cat graph_fy_out/.graphify_python) -c "
 import json, glob; from pathlib import Path; from graph_fy.cache import save_semantic_cache
+INPUT_PATH = Path('graph_fy_out/.graphify_root').read_text(encoding=\"utf-8-sig\").strip()
 chunks = [json.loads(Path(c).read_text(encoding=\"utf-8\")) for c in sorted(glob.glob('graph_fy_out/.graphify_chunk_*.json'))]
 new_n = [n for c in chunks for n in c.get('nodes', [])]
 new_e = [e for c in chunks for e in c.get('edges', [])]
@@ -136,7 +140,7 @@ new_h = [h for c in chunks for h in c.get('hyperedges', [])]
 tin, tout = sum(c.get('input_tokens', 0) for c in chunks), sum(c.get('output_tokens', 0) for c in chunks)
 uncached = [l for l in Path('graph_fy_out/.graphify_uncached.txt').read_text(encoding=\"utf-8\").splitlines() if l] if Path('graph_fy_out/.graphify_uncached.txt').exists() else []
 if new_n or new_e:
-    save_semantic_cache(new_n, new_e, new_h, root='INPUT_PATH', allowed_source_files=uncached, prompt_file='SPEC_PATH')
+    save_semantic_cache(new_n, new_e, new_h, root=INPUT_PATH, allowed_source_files=uncached, prompt_file='SPEC_PATH')
 cached = json.loads(Path('graph_fy_out/.graphify_cached.json').read_text(encoding=\"utf-8\")) if Path('graph_fy_out/.graphify_cached.json').exists() else {'nodes':[], 'edges':[], 'hyperedges':[]}
 all_n = cached.get('nodes', []) + new_n
 seen = set()
@@ -179,8 +183,9 @@ from graph_fy.export import to_json
 
 extraction = json.loads(Path('graph_fy_out/.graphify_extract.json').read_text(encoding=\"utf-8\"))
 detection  = json.loads(Path('graph_fy_out/.graphify_detect.json').read_text(encoding=\"utf-8\"))
+INPUT_PATH = Path('graph_fy_out/.graphify_root').read_text(encoding=\"utf-8-sig\").strip()
 
-G = build_from_json(extraction, root='INPUT_PATH', directed=IS_DIRECTED)
+G = build_from_json(extraction, root=INPUT_PATH, directed=IS_DIRECTED)
 if G.number_of_nodes() == 0:
     print('ERROR: Graph is empty - extraction produced no nodes.'); raise SystemExit(1)
 communities = cluster(G)
@@ -191,7 +196,7 @@ questions = suggest_questions(G, communities, labels)
 
 if not to_json(G, communities, 'graph_fy_out/graph.json'):
     print('ERROR: refused to shrink graph_fy_out/graph.json (#479). Re-run with --force.'); raise SystemExit(1)
-report = generate(G, communities, cohesion, labels, gods, surprises, detection, {'input': extraction.get('input_tokens', 0), 'output': extraction.get('output_tokens', 0)}, 'INPUT_PATH', suggested_questions=questions)
+report = generate(G, communities, cohesion, labels, gods, surprises, detection, {'input': extraction.get('input_tokens', 0), 'output': extraction.get('output_tokens', 0)}, INPUT_PATH, suggested_questions=questions)
 Path('graph_fy_out/GRAPH_REPORT.md').write_text(report, encoding=\"utf-8\")
 analysis = {'communities': {str(k): v for k, v in communities.items()}, 'cohesion': {str(k): v for k, v in cohesion.items()}, 'gods': gods, 'surprises': surprises, 'questions': questions}
 Path('graph_fy_out/.graphify_analysis.json').write_text(json.dumps(analysis, indent=2, ensure_ascii=False), encoding=\"utf-8\")
@@ -199,7 +204,7 @@ print(f'Graph: {G.number_of_nodes()} nodes, {G.number_of_edges()} edges, {len(co
 "
 ```
 
-If this step prints `ERROR: Graph is empty`, stop and report failure to user. Replace INPUT_PATH with actual path.
+If this step prints `ERROR: Graph is empty`, stop and report failure to user.
 
 ### Step 4.5 - Graph health check (read-only integrity gate)
 
@@ -209,7 +214,8 @@ Non-destructive diagnostic before labeling (surfaces dangling/missing endpoints,
 $(cat graph_fy_out/.graphify_python) -c "
 import json; from pathlib import Path; from graph_fy.diagnostics import diagnose_extraction, format_diagnostic_report
 extraction = json.loads(Path('graph_fy_out/.graphify_extract.json').read_text(encoding=\"utf-8\"))
-summary = diagnose_extraction(extraction, directed=IS_DIRECTED, root='INPUT_PATH')
+INPUT_PATH = Path('graph_fy_out/.graphify_root').read_text(encoding=\"utf-8-sig\").strip()
+summary = diagnose_extraction(extraction, directed=IS_DIRECTED, root=INPUT_PATH)
 print(format_diagnostic_report(summary))
 flags = [f'{summary[k]} {lbl}' for k, lbl in (('dangling_endpoint_edges', 'dangling'), ('missing_endpoint_edges', 'missing'), ('self_loop_edges', 'self-loops'), ('directed_same_endpoint_collapsed_edges', 'collapsed (dir)'), ('undirected_same_endpoint_collapsed_edges', 'collapsed (undir)')) if summary.get(k, 0)]
 if flags: print('GRAPH HEALTH WARNING: ' + '; '.join(flags))
@@ -232,14 +238,15 @@ from graph_fy.export import to_json
 extraction = json.loads(Path('graph_fy_out/.graphify_extract.json').read_text(encoding=\"utf-8\"))
 detection  = json.loads(Path('graph_fy_out/.graphify_detect.json').read_text(encoding=\"utf-8\"))
 analysis   = json.loads(Path('graph_fy_out/.graphify_analysis.json').read_text(encoding=\"utf-8\"))
+INPUT_PATH = Path('graph_fy_out/.graphify_root').read_text(encoding=\"utf-8-sig\").strip()
 
-G = build_from_json(extraction, root='INPUT_PATH', directed=IS_DIRECTED)
+G = build_from_json(extraction, root=INPUT_PATH, directed=IS_DIRECTED)
 communities = {int(k): v for k, v in analysis['communities'].items()}
 cohesion = {int(k): v for k, v in analysis['cohesion'].items()}
 labels = LABELS_DICT
 questions = suggest_questions(G, communities, labels)
 
-report = generate(G, communities, cohesion, labels, analysis['gods'], analysis['surprises'], detection, {'input': extraction.get('input_tokens', 0), 'output': extraction.get('output_tokens', 0)}, 'INPUT_PATH', suggested_questions=questions)
+report = generate(G, communities, cohesion, labels, analysis['gods'], analysis['surprises'], detection, {'input': extraction.get('input_tokens', 0), 'output': extraction.get('output_tokens', 0)}, INPUT_PATH, suggested_questions=questions)
 Path('graph_fy_out/GRAPH_REPORT.md').write_text(report, encoding=\"utf-8\")
 Path('graph_fy_out/.graphify_labels.json').write_text(json.dumps({str(k): v for k, v in labels.items()}, ensure_ascii=False), encoding=\"utf-8\")
 if not to_json(G, communities, 'graph_fy_out/graph.json', community_labels=labels):
@@ -248,7 +255,7 @@ print('Report updated with community labels')
 "
 ```
 
-Replace `LABELS_DICT` with actual dict (e.g. `{0: "Auth Flow", 1: "Data Pipeline"}`). Replace INPUT_PATH with actual path.
+Replace `LABELS_DICT` with actual dict (e.g. `{0: "Auth Flow", 1: "Data Pipeline"}`).
 
 ### Step 6 - Generate Obsidian vault (opt-in) + HTML
 
@@ -280,10 +287,11 @@ from graph_fy.cli import _stamped_manifest_files
 
 detect = json.loads(Path('graph_fy_out/.graphify_detect.json').read_text(encoding=\"utf-8\"))
 extract = json.loads(Path('graph_fy_out/.graphify_extract.json').read_text(encoding=\"utf-8\"))
+INPUT_PATH = Path('graph_fy_out/.graphify_root').read_text(encoding=\"utf-8-sig\").strip()
 _corpus = detect.get('all_files') or detect['files']
-_manifest_files = _stamped_manifest_files(_corpus, extract, Path('INPUT_PATH'))
+_manifest_files = _stamped_manifest_files(_corpus, extract, Path(INPUT_PATH))
 _cleared = {f for t, fl in detect['files'].items() if t in ('document', 'paper', 'image') for f in fl} - {f for fl in _manifest_files.values() for f in fl}
-save_manifest(_manifest_files, root='INPUT_PATH', scan_corpus={f for fl in _corpus.values() for f in fl}, clear_semantic=_cleared or None)
+save_manifest(_manifest_files, root=INPUT_PATH, scan_corpus={f for fl in _corpus.values() for f in fl}, clear_semantic=_cleared or None)
 
 in_tok, out_tok = extract.get('input_tokens', 0), extract.get('output_tokens', 0)
 cost_path = Path('graph_fy_out/cost.json')
@@ -299,7 +307,7 @@ find graph_fy_out -maxdepth 1 -name '.graphify_chunk_*.json' -delete 2>/dev/null
 rm -f graph_fy_out/.needs_update 2>/dev/null || true
 ```
 
-Replace INPUT_PATH with the actual path.
+`INPUT_PATH` is read from `graph_fy_out/.graphify_root`.
 
 Present completion summary:
 ```
