@@ -1136,6 +1136,22 @@ def _is_community_label_export_fix_line(line: str) -> bool:
     )
 
 
+def _is_input_path_sidecar_fix_line(line: str) -> bool:
+    """Whether a line is part of the INPUT_PATH scan-path injection fix (#4762)."""
+    stripped = line.strip()
+    return (
+        "INPUT_PATH = Path('graph_fy_out/.graphify_root').read_text(encoding=" in stripped
+        or "res = detect(Path(INPUT_PATH))" in stripped
+        or "result = detect(Path(INPUT_PATH)" in stripped
+        or "result = detect_incremental(Path(INPUT_PATH)" in stripped
+        or ", INPUT_PATH, suggested_questions=questions)" in stripped
+        or ", 'INPUT_PATH', suggested_questions=questions)" in stripped
+        or stripped.startswith("Replace INPUT_PATH with")
+        or stripped.startswith("`INPUT_PATH` is read from `graph_fy_out/.graphify_root`")
+        or "reads the scan root from the trusted `graph_fy_out/.graphify_root`" in stripped
+    )
+
+
 # Every line that may differ between a rendered monolith and its pristine v8
 # baseline. Each predicate documents one sanctioned change-class; a blank line is
 # allowed because the multi-line fix blocks insert spacing. Anything else failing
@@ -1157,6 +1173,7 @@ _SANCTIONED_MONOLITH_DIFFS = (
     _is_uv_from_interpreter_fix_line,
     _is_semantic_cache_scope_fix_line,
     _is_community_label_export_fix_line,
+    _is_input_path_sidecar_fix_line,
 )
 
 

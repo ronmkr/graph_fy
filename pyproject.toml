@@ -10,7 +10,7 @@ readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "LICENSE-MIT", "NOTICE"]
 keywords = ["knowledge-graph", "rag", "graphrag", "obsidian", "community-detection", "tree-sitter", "leiden", "local"]
-requires-python = ">=3.11"
+requires-python = ">=3.11.5,<3.15"
 dependencies = [
     "networkx>=3.4",
     "numpy>=1.21",
@@ -68,7 +68,7 @@ leiden = [
     "graspologic-native>=1.3.1,<2; python_version >= '3.13'",
 ]
 office = ["python-docx", "openpyxl"]
-pdf = ["pypdf>=6.21.2"]
+pdf = ["pypdf>=6.21.4"]
 # --postgres reconstructs DDL and feeds it to extract_sql(), which needs the
 # tree-sitter-sql grammar; without it introspection silently returns 0 nodes,
 # so the postgres extra must carry the grammar too.
@@ -100,7 +100,7 @@ commonlisp = ["tree-sitter-commonlisp"]
 robot = ["robotframework>=4.0"]
 llm = ["anthropic>=0.40.0", "openai>=1.50.0", "boto3>=1.34.0"]
 test = ["pytest>=9.0.3", "pytest-cov>=7.1.0", "hypothesis>=6.152.7"]
-all = ["mcp>=1,<3", "starlette>=1.3.1,<2", "neo4j", "falkordb", "watchdog", "graspologic; python_version < '3.13'", "graspologic-native>=1.3.1,<2; python_version >= '3.13'", "python-docx", "openpyxl", "pypdf>=6.21.2", "psycopg[binary]", "matplotlib", "pillow>=13.0.0", "numpy>=2.0; python_version >= '3.13'", "tree-sitter-sql", "jieba; python_version < '3.12'", "jieba-py>=0.46.12,<1; python_version >= '3.12'", "tree-sitter-dm>=0.25.4,<0.26.0", "tree-sitter-hcl", "tree-sitter-pascal", "tree-sitter-ocaml", "tree-sitter-commonlisp", "robotframework>=4.0", "anthropic>=0.40.0", "openai>=1.50.0", "boto3>=1.34.0"]
+all = ["mcp>=1,<3", "starlette>=1.3.1,<2", "neo4j", "falkordb", "watchdog", "graspologic; python_version < '3.13'", "graspologic-native>=1.3.1,<2; python_version >= '3.13'", "python-docx", "openpyxl", "pypdf>=6.21.4", "psycopg[binary]", "matplotlib", "pillow>=13.0.0", "numpy>=2.0; python_version >= '3.13'", "tree-sitter-sql", "jieba; python_version < '3.12'", "jieba-py>=0.46.12,<1; python_version >= '3.12'", "tree-sitter-dm>=0.25.4,<0.26.0", "tree-sitter-hcl", "tree-sitter-pascal", "tree-sitter-ocaml", "tree-sitter-commonlisp", "robotframework>=4.0", "anthropic>=0.40.0", "openai>=1.50.0", "boto3>=1.34.0"]
 
 
 [project.scripts]
@@ -175,7 +175,7 @@ skips = ["B404"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+target-version = "py311"
 
 [tool.ruff.lint]
 # Keep the committed baseline conservative until upstream adopts a broader lint policy.
@@ -183,6 +183,6 @@ select = ["E9", "F63", "F7", "F82"]
 
 [tool.pyright]
 include = ["graph_fy", "tests"]
-pythonVersion = "3.10"
+pythonVersion = "3.11"
 typeCheckingMode = "basic"
 

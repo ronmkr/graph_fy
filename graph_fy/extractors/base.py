@@ -2,9 +2,40 @@
 from __future__ import annotations
 
 import sys
+from contextvars import ContextVar
 from pathlib import Path
 
 from graph_fy.ids import make_id
+
+# Ambient scan root for the extraction in flight, published by
+# ``extract._safe_extract_with_xaml_root`` so extractors (Markdown vault link
+# resolution, the XAML C# project clamp, Bash safe-probe containment) can read
+# it without importing ``graph_fy.extract`` — see MIGRATION.md invariant #4
+# (#3666). None outside extract().
+#
+# A ContextVar rather than a module global: extraction runs concurrently
+# (ThreadPoolExecutor in tests, process pools in production), and a plain
+# global lets overlapping save/restore pairs interleave (#4602).
+_ACTIVE_SCAN_ROOT: "ContextVar[Path | None]" = ContextVar(
+    "_ACTIVE_SCAN_ROOT", default=None
+)
+
+
+def set_active_scan_root(root: "Path | None") -> "Path | None":
+    """Set the in-flight scan root, returning the previous value so the caller
+    can restore it — extraction nests (a XAML shard re-enters extract())."""
+    previous = _ACTIVE_SCAN_ROOT.get()
+    _ACTIVE_SCAN_ROOT.set(root)
+    return previous
+
+
+def active_scan_root() -> "Path | None":
+    """The scan root of the extraction in flight, or None outside extract().
+
+    A direct ``extract_markdown()`` / ``extract_xaml()`` / ``extract_bash()``
+    call (no surrounding ``extract()``) sees None and root-dependent behavior
+    stays off."""
+    return _ACTIVE_SCAN_ROOT.get()
 
 # Language built-in globals that AST may classify as call targets when used as
 # constructors or coercion functions (e.g. String(x), Number(x), Boolean(x)).
