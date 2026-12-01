@@ -734,3 +734,43 @@ def test_find_import_cycles_no_cycles():
     G.add_node(y_id, **y)
     G.add_edge(x_id, y_id, relation="imports_from", source_file="x.ts", confidence="EXTRACTED")
     assert find_import_cycles(G) == []
+
+
+@pytest.mark.parametrize("top_n", [0, -1, -5])
+def test_analyze_non_positive_top_n_returns_empty(top_n):
+    """#5544 / b1233c92: top_n <= 0 returns [] immediately without computing."""
+    G = _make_cycle_graph_directed()
+    communities = {0: list(G.nodes())}
+    assert god_nodes(G, top_n=top_n) == []
+    assert surprising_connections(G, communities, top_n=top_n) == []
+    assert find_import_cycles(G, top_n=top_n) == []
+
+
+def test_format_import_cycles_text():
+    """#5513: format_import_cycles_text renders summary or no-cycle notice."""
+    from graph_fy.analyze import format_import_cycles_text
+
+    assert format_import_cycles_text([]) == "No circular import dependencies detected."
+    text = format_import_cycles_text([{"cycle": ["src/a.ts", "src/b.ts"], "length": 2}])
+    assert "Import cycles (1 found):" in text
+    assert "1. src/a.ts -> src/b.ts -> src/a.ts (length 2)" in text
+
+
+def test_graph_diff_mixed_int_str_ids_and_multigraph():
+    """#5512: graph_diff handles mixed int/str node IDs and MultiGraph edges."""
+    G1 = nx.MultiGraph()
+    G1.add_node(1, label="One")
+    G1.add_node("two", label="Two")
+    G1.add_edge(1, "two", key="k1", relation="calls")
+    G1.add_edge(1, "two", key="k2", relation="imports")
+
+    G2 = nx.MultiGraph()
+    G2.add_node(1, label="One")
+    G2.add_node("two", label="Two")
+    G2.add_node(3, label="Three")
+    G2.add_edge(1, "two", key="k1", relation="calls")
+
+    diff = graph_diff(G1, G2)
+    assert len(diff["new_nodes"]) == 1
+    assert len(diff["removed_edges"]) == 1
+    assert any(e["relation"] == "imports" for e in diff["removed_edges"])

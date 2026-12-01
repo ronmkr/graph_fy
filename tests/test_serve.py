@@ -1839,3 +1839,44 @@ def test_node_arg_accepts_label_node_id_and_id_aliases():
     assert _node_arg({"other": 123}) == ""
 
 
+@pytest.mark.parametrize(
+    "args,key,default,min_val,max_val,expected",
+    [
+        ({"depth": None}, "depth", 3, 1, 6, 3),
+        ({}, "depth", 3, 1, 6, 3),
+        ({"depth": 0}, "depth", 3, 1, 6, 1),
+        ({"depth": 99}, "depth", 3, 1, 6, 6),
+        ({"top_n": 0}, "top_n", 20, 0, None, 0),
+        ({"top_n": -5}, "top_n", 20, 0, None, 0),
+    ],
+)
+def test_int_arg_null_and_bounds(args, key, default, min_val, max_val, expected):
+    """#5571: _int_arg falls back to default on None and clamps bounds."""
+    from graph_fy.serve import _int_arg
+
+    assert _int_arg(args, key, default, min_val=min_val, max_val=max_val) == expected
+
+
+def test_import_cycles_text_tool_helper():
+    """#5513 / b1233c92: _import_cycles_text handles cycles and null/zero args."""
+    from graph_fy.serve import _import_cycles_text
+
+    G = nx.DiGraph()
+    G.add_node("a", label="a.py", source_file="a.py")
+    G.add_node("b", label="b.py", source_file="b.py")
+    G.add_edge("a", "b", relation="imports_from", source_file="a.py")
+    G.add_edge("b", "a", relation="imports_from", source_file="b.py")
+
+    out = _import_cycles_text(G, {"max_cycle_length": None, "top_n": None})
+    assert "a.py -> b.py -> a.py" in out
+    assert _import_cycles_text(G, {"top_n": 0}) == "No circular import dependencies detected."
+
+
+def test_query_graph_text_explicit_seeds():
+    """#5254: _query_graph_text supports explicit seeds list."""
+    G = _make_graph()
+    out = _query_graph_text(G, "ignored question", seeds=["n3"], depth=1)
+    assert "Start: ['build']" in out
+    assert "report" in out
+
+

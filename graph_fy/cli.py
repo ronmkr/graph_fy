@@ -161,6 +161,11 @@ def dispatch_command(cmd: str) -> None:
         rc = cmd_god_nodes(sys.argv, _default_graph_path, _find_graph_path_for_target)
         if rc != 0:
             sys.exit(rc)
+    elif cmd in ("cycles", "import-cycles", "import_cycles"):
+        from graph_fy.commands.analysis import cmd_cycles
+        rc = cmd_cycles(sys.argv, _default_graph_path, _find_graph_path_for_target)
+        if rc != 0:
+            sys.exit(rc)
     elif cmd in ("stats", "graph-stats", "graph_stats"):
         from graph_fy.commands.analysis import cmd_stats
         rc = cmd_stats(sys.argv, _default_graph_path, _find_graph_path_for_target)
@@ -184,6 +189,11 @@ def dispatch_command(cmd: str) -> None:
     elif cmd == "explain":
         from graph_fy.commands.query import cmd_explain
         rc = cmd_explain(sys.argv, _default_graph_path, _find_graph_path_for_target)
+        if rc != 0:
+            sys.exit(rc)
+    elif cmd == "section":
+        from graph_fy.commands.query import cmd_section
+        rc = cmd_section(sys.argv, _default_graph_path, _find_graph_path_for_target)
         if rc != 0:
             sys.exit(rc)
     elif cmd == "report":

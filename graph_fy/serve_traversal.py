@@ -485,33 +485,43 @@ def _query_graph_text(
     token_budget: int = 2000,
     context_filters: list[str] | None = None,
     graph_path: str | None = None,
+    seeds: list[str] | None = None,
+    seed_root: Path | None = None,
 ) -> str:
-    terms = _query_terms(question)
-    # One graph scoring pass produces both the combined ranking (used to drive
-    # the gap-based seed selection below) and the per-token singleton winners
-    # (used by _pick_seeds' per-term guarantee). Previously this was T+1 passes
-    # — one combined + one per query token — re-walking the whole graph each
-    # time; on a 100k-node, three-term benchmark ~71% of scoring time was
-    # spent in those redundant per-term passes.
-    score_fn = _get_serve_attr("_score_query", _score_query)
-    qs = score_fn(G, terms, collect_per_term_seeds=True)
-    # Relational-intent verbs ("calls", "uses", ...) describe the relation the
-    # question asks about, not a symbol to seed from; drop them from the
-    # per-term seed GUARANTEE so an incidental verb match cannot seat a decoy
-    # BFS root (#2507). They keep their place in `qs.ranked`, so a genuine
-    # identifier named after a verb can still win a seat on merit via the gap
-    # window — and when the query consists ONLY of intent words (bare "calls"),
-    # the guarantee is left intact so such an identifier stays reachable.
-    best_seed_by_term = qs.best_seed_by_term
-    intent = {t for t in best_seed_by_term if t in _RELATIONAL_INTENT_TERMS}
-    if intent and any(t not in _RELATIONAL_INTENT_TERMS for t in terms):
-        best_seed_by_term = {
-            t: nid for t, nid in best_seed_by_term.items() if t not in intent
-        }
-    pick_fn = _get_serve_attr("_pick_seeds", _pick_seeds)
-    start_nodes = pick_fn(qs.ranked, G=G, best_seed_by_term=best_seed_by_term)
-    if not start_nodes:
-        return "No matching nodes found."
+    unresolved: list[str] = []
+    if seeds:
+        from graph_fy.affected import resolve_seed_outcome
+        start_nodes: list[str] = []
+        ambiguous_refusals: list[str] = []
+        for value in seeds:
+            nid, rivals = resolve_seed_outcome(G, value, seed_root)
+            if nid is None:
+                if rivals:
+                    refusal = _ambiguity_message(G, value, rivals)
+                    if refusal not in ambiguous_refusals:
+                        ambiguous_refusals.append(refusal)
+                elif value not in unresolved:
+                    unresolved.append(value)
+            elif nid not in start_nodes:
+                start_nodes.append(nid)
+        if not start_nodes:
+            if ambiguous_refusals:
+                return "\n".join(ambiguous_refusals)
+            return "No unique node match for --seed: " + ", ".join(seeds)
+    else:
+        terms = _query_terms(question)
+        score_fn = _get_serve_attr("_score_query", _score_query)
+        qs = score_fn(G, terms, collect_per_term_seeds=True)
+        best_seed_by_term = qs.best_seed_by_term
+        intent = {t for t in best_seed_by_term if t in _RELATIONAL_INTENT_TERMS}
+        if intent and any(t not in _RELATIONAL_INTENT_TERMS for t in terms):
+            best_seed_by_term = {
+                t: nid for t, nid in best_seed_by_term.items() if t not in intent
+            }
+        pick_fn = _get_serve_attr("_pick_seeds", _pick_seeds)
+        start_nodes = pick_fn(qs.ranked, G=G, best_seed_by_term=best_seed_by_term)
+        if not start_nodes:
+            return "No matching nodes found."
     resolved_filters, filter_source = _resolve_context_filters(question, context_filters)
     traversal_graph = _filter_graph_by_context(_traversal_view(G), resolved_filters)
     nodes, edges = _dfs(traversal_graph, start_nodes, depth) if mode == "dfs" else _bfs(traversal_graph, start_nodes, depth)
@@ -519,14 +529,8 @@ def _query_graph_text(
         f"Traversal: {mode.upper()} depth={depth}",
         f"Start: {[G.nodes[n].get('label', n) for n in start_nodes]}",
     ]
-    # Name the graph this answer came from. `graph_fy_out/` resolves against the
-    # CWD, so running a query from a parent project while thinking about a
-    # vendored subproject silently answers from the wrong corpus — the output is
-    # well-formed and confidently wrong, and nothing in it said which graph was
-    # opened (#2789). Shown relative when the graph is under the CWD (the normal
-    # case, and short), absolute when it is not — which is exactly the case worth
-    # noticing. The node count travels with it because "355 nodes" vs "3178
-    # nodes" is often the first thing that looks wrong.
+    if unresolved:
+        header_parts.append(f"Unresolved seeds: {unresolved}")
     if graph_path:
         header_parts.insert(0, f"Graph: {_display_graph_path(graph_path)} "
                                f"({G.number_of_nodes()} nodes)")
@@ -534,9 +538,6 @@ def _query_graph_text(
         header_parts.append(f"Context: {', '.join(resolved_filters)} ({filter_source})")
     header_parts.append(f"{len(nodes)} nodes found")
     header = " | ".join(header_parts) + "\n\n"
-    # Pass the seeds so the queried symbol renders first and survives truncation
-    # (#BUG2): a branch merge had silently dropped this argument, leaving the
-    # seed-first ordering as dead code.
     return header + _subgraph_to_text(traversal_graph, nodes, edges, token_budget, seeds=start_nodes)
 
 
@@ -954,7 +955,26 @@ def find_node_ambiguity(G: nx.Graph, label: str) -> list[str]:
 
 def _node_arg(arguments: dict) -> str:
     """Extract a node label or id from arguments, accepting 'label', 'node_id', or 'id'."""
-    return str(arguments.get("label") or arguments.get("node_id") or arguments.get("id") or "")
+    v = arguments.get("label") or arguments.get("node_id") or arguments.get("id") or ""
+    return v if isinstance(v, str) else str(v)
+
+
+def _int_arg(
+    arguments: dict,
+    key: str,
+    default: int,
+    *,
+    min_val: int | None = None,
+    max_val: int | None = None,
+) -> int:
+    """Extract an integer argument, treating None as default and optionally clamping."""
+    raw = arguments.get(key)
+    val = int(default if raw is None else raw)
+    if min_val is not None and val < min_val:
+        val = min_val
+    if max_val is not None and val > max_val:
+        val = max_val
+    return val
 
 
 def _resolve_single_node(G: nx.Graph, label: str) -> tuple[str | None, str | None]:
@@ -966,6 +986,8 @@ def _resolve_single_node(G: nx.Graph, label: str) -> tuple[str | None, str | Non
     keeps get_node from silently returning a `G.nodes()` iteration-order match for
     a hub name while get_neighbors reports the same lookup as ambiguous (#ADR-0001).
     """
+    if label in G:
+        return label, None
     matches = _find_node(G, label)
     if not matches:
         return None, f"No node matching '{label}' found."
@@ -1036,6 +1058,8 @@ def _no_scoped_match_message(G: nx.Graph, path_part: str, symbol_part: str) -> s
 def _resolve_path_endpoint(
     G: nx.Graph, query: str
 ) -> tuple[str | None, list[tuple[float, str]], str | None]:
+    if query in G:
+        return query, [], None
     source_exact, exact, _, _ = _find_node_tiers(G, query)
     hits = source_exact or exact
     if hits:
@@ -1049,10 +1073,27 @@ def _resolve_path_endpoint(
     no_member = _no_member_match_message(G, query)
     if no_member:
         return None, [], no_member
-    scored = _score_nodes(G, [t.lower() for t in query.split()])
+    terms = [t.lower() for t in query.split()]
+    scored = _score_nodes(G, terms)
     if not scored:
         return None, [], None
+    if not _query_uses_known_words(G, terms):
+        return None, [], None
     return _pick_scored_endpoint(G, scored, query), scored, None
+
+
+def _query_uses_known_words(G: nx.Graph, terms: list[str]) -> bool:
+    """Whether every word of the query occurs in some node's name (#5079)."""
+    tokens = list(dict.fromkeys(tok for t in terms for tok in _search_tokens(t)))
+    if not tokens:
+        return False
+    for token in tokens:
+        for nid, d in G.nodes(data=True):
+            if token in _search_tokens(nid) or token in _search_tokens(d.get("label") or ""):
+                break
+        else:
+            return False
+    return True
 
 
 def _path_weakest(hop_datas: list[list[dict]]):
@@ -1111,6 +1152,15 @@ def _path_confidence_key(hop_datas: list[list[dict]]):
     return weakest[0] if weakest is not None else (-1, True, 0.0, 0)
 
 
+def _path_hub_penalty(G: nx.Graph, path_nodes: list[str]) -> int:
+    """Count of intermediate hops this path passes through a sourceless hub node (#5153)."""
+    penalty = 0
+    for nid in path_nodes[1:-1]:
+        if not G.nodes[nid].get("source_file"):
+            penalty += 1
+    return penalty
+
+
 def _weakest_shortest_path(
     search_graph: nx.Graph,
     G: nx.Graph,
@@ -1118,7 +1168,7 @@ def _weakest_shortest_path(
     tgt_nid: str,
     weight: str | None = None,
 ):
-    """Among all shortest paths `src_nid` -> `tgt_nid`, the most conservative one (#4881)."""
+    """Among all shortest paths `src_nid` -> `tgt_nid`, the most conservative one (#4881, #5153)."""
     paths: list[list[str]] = []
     for p in nx.all_shortest_paths(search_graph, src_nid, tgt_nid, weight=weight):
         paths.append(p)
@@ -1127,7 +1177,10 @@ def _weakest_shortest_path(
     capped = len(paths) > _MAX_SHORTEST_PATHS
     if capped:
         paths = paths[:_MAX_SHORTEST_PATHS]
-    chosen = min(paths, key=lambda p: _path_confidence_key(_path_hop_datas(G, p)))
+    chosen = min(
+        paths,
+        key=lambda p: (_path_hub_penalty(G, p), _path_confidence_key(_path_hop_datas(G, p))),
+    )
     return chosen, len(paths), capped
 
 
@@ -1142,6 +1195,17 @@ def _confidence_tag(d: dict) -> str:
     ):
         return f"{conf} {score:.2f}"
     return conf
+
+
+def _import_cycles_text(G: nx.Graph, arguments: dict) -> str:
+    """Body of the `import_cycles` MCP tool (module-level so tests can call it
+    without an mcp install)."""
+    from graph_fy.analyze import find_import_cycles, format_import_cycles_text
+
+    max_cycle_length = _int_arg(arguments, "max_cycle_length", 5, min_val=1)
+    top_n = _int_arg(arguments, "top_n", 20, min_val=0)
+    cycles = find_import_cycles(G, max_cycle_length=max_cycle_length, top_n=top_n)
+    return format_import_cycles_text(cycles)
 
 
 def _shortest_path_text(G: nx.Graph, arguments: dict) -> str:
@@ -1178,7 +1242,7 @@ def _shortest_path_text(G: nx.Graph, arguments: dict) -> str:
                     f"warning: {name} match was ambiguous "
                     f"(top score {top:g}, runner-up {runner:g})"
                 )
-    max_hops = int(arguments.get("max_hops", 8))
+    max_hops = _int_arg(arguments, "max_hops", 8, min_val=1)
     undirected = bool(arguments.get("undirected", False))
     weighted = bool(arguments.get("weighted", True))
     try:
