@@ -235,13 +235,17 @@ from graph_fy.serve_traversal import (  # noqa: F401
     _find_node,
     find_node_ambiguity,
     _node_arg,
+    _int_arg,
     _resolve_single_node,
     _ambiguity_message,
     _is_ambiguity_refusal,
     _resolve_path_endpoint,
+    _query_uses_known_words,
+    _path_hub_penalty,
     _weakest_shortest_path,
     _path_confidence_line,
     _confidence_tag,
+    _import_cycles_text,
     _shortest_path_text,
     _filter_blank_stdin,
     _community_header,
@@ -336,8 +340,37 @@ def _build_server(graph_path: str):
                             "items": {"type": "string"},
                             "description": "Optional explicit edge-context filter, e.g. ['call', 'field']",
                         },
+                        "seeds": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": (
+                                "Optional explicit start nodes (node id, unique label, or file path), "
+                                "like `graph_fy query --seed`. Skips keyword matching; a value that "
+                                "does not resolve to exactly one node is reported, never guessed."
+                            ),
+                        },
                     },
                     "required": ["question"],
+                },
+            ),
+            types.Tool(
+                name="affected",
+                description=(
+                    "Reverse traversal: list the nodes that would be impacted by changing a node "
+                    "(callers, importers, referencing files). Like `graph_fy affected`."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "target": {"type": "string", "description": "Node id, unique label, or file path"},
+                        "depth": {"type": "integer", "default": 2, "description": "Reverse traversal depth"},
+                        "relations": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Optional relation filter; defaults to the same set as the CLI",
+                        },
+                    },
+                    "required": ["target"],
                 },
             ),
             types.Tool(
@@ -348,6 +381,21 @@ def _build_server(graph_path: str):
                     "properties": {
                         "label": {"type": "string", "description": "Node label or ID to look up"},
                         "node_id": {"type": "string", "description": "Alias for label (node id)"},
+                    },
+                },
+            ),
+            types.Tool(
+                name="get_section",
+                description=(
+                    "Read the Markdown section body for a heading node (from the "
+                    "heading line to the next same-or-higher-level heading)."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "label": {"type": "string", "description": "Heading label, path/file.md#Heading, or node id"},
+                        "node_id": {"type": "string", "description": "Alias for label (node id)"},
+                        "max_chars": {"type": "integer", "default": 4000, "description": "Cap section body at this many characters"},
                     },
                 },
             ),
@@ -406,6 +454,17 @@ def _build_server(graph_path: str):
                                        "description": "Ignore stored edge direction when searching"},
                     },
                     "required": ["source", "target"],
+                },
+            ),
+            types.Tool(
+                name="import_cycles",
+                description="Detect circular import dependencies at the file level (shortest cycles first).",
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "max_cycle_length": {"type": "integer", "default": 5, "description": "Maximum cycle length to report"},
+                        "top_n": {"type": "integer", "default": 20, "description": "Maximum number of cycles to return"},
+                    },
                 },
             ),
             types.Tool(
@@ -664,14 +723,27 @@ def _build_server(graph_path: str):
             }
         return _tools
 
+    def _graph_root() -> Path:
+        from graph_fy.paths import graph_fy_OUT_NAME
+
+        gp = Path(active_graph_path).resolve()
+        return gp.parent.parent if gp.parent.name == graph_fy_OUT_NAME else gp.parent
+
     def _tool_query_graph(arguments: dict) -> str:
         import time as _time
         from graph_fy import querylog
         question = arguments["question"]
-        mode = arguments.get("mode", "bfs")
-        depth = min(int(arguments.get("depth", 3)), 6)
-        budget = int(arguments.get("token_budget", 2000))
+        mode = arguments.get("mode") or "bfs"
+        depth = _int_arg(arguments, "depth", 3, min_val=1, max_val=6)
+        budget = _int_arg(arguments, "token_budget", 2000, min_val=1)
         context_filter = arguments.get("context_filter")
+        seeds = arguments.get("seeds")
+        if isinstance(seeds, str):
+            seeds = [seeds]
+        if seeds is not None and (
+            not isinstance(seeds, list) or not all(isinstance(s, str) and s for s in seeds)
+        ):
+            return "error: seeds must be a list of non-empty strings (node id, label or file path)"
         _t0 = _time.perf_counter()
         result = _query_graph_text(
             G,
@@ -681,6 +753,8 @@ def _build_server(graph_path: str):
             token_budget=budget,
             context_filters=context_filter,
             graph_path=str(active_graph_path),
+            seeds=seeds or None,
+            seed_root=_graph_root(),
         )
         querylog.log_query(
             kind="mcp_query",
@@ -694,7 +768,45 @@ def _build_server(graph_path: str):
         )
         return result
 
+    def _tool_affected(arguments: dict) -> str:
+        from graph_fy.affected import (
+            DEFAULT_AFFECTED_RELATIONS,
+            format_affected,
+            resolve_seed_outcome,
+        )
+
+        target = arguments.get("target")
+        if not isinstance(target, str) or not target.strip():
+            return "Provide a target (node id, label or file path)."
+        try:
+            depth = _int_arg(arguments, "depth", 2, min_val=1, max_val=6)
+        except (TypeError, ValueError):
+            return "error: depth must be an integer"
+        relations = arguments.get("relations")
+        if isinstance(relations, str):
+            relations = [relations]
+        if relations is not None and (
+            not isinstance(relations, list) or not all(isinstance(r, str) for r in relations)
+        ):
+            return "error: relations must be a list of strings"
+        root = _graph_root()
+        seed, rivals = resolve_seed_outcome(G, target, root)
+        if seed is None:
+            if rivals:
+                return _ambiguity_message(G, target, rivals)
+            return f"No unique node match for {target}"
+        return format_affected(
+            G,
+            target,
+            relations=relations or DEFAULT_AFFECTED_RELATIONS,
+            depth=depth,
+            root=root,
+            seed=seed,
+        )
+
     def _tool_get_node(arguments: dict) -> str:
+        from graph_fy.sections import is_section_node as _is_section_node
+
         raw = _node_arg(arguments)
         if not raw:
             return "Provide a node label or id (accepted keys: label, node_id, id)."
@@ -721,18 +833,42 @@ def _build_server(graph_path: str):
             *([f"  Defined in: {sanitize_label(str(d.get('definition_file', '')))} "
                f"{sanitize_label(str(d.get('definition_location', '')))}"]
               if d.get("definition_file") else []),
+            *(["  Section: get_section returns this Markdown section's text"]
+              if _is_section_node(d) else []),
             f"  Type: {sanitize_label(str(d.get('file_type', '')))}",
             f"  Community: {sanitize_label(str(d.get('community_name') or d.get('community', '')))}",
             f"  Degree: {G.degree(nid)}",
             *attrs_line,
         ])
 
+    def _tool_get_section(arguments: dict) -> str:
+        from graph_fy.sections import (
+            DEFAULT_MAX_CHARS,
+            format_section,
+            read_section,
+            resolve_section_query,
+            section_root,
+        )
+
+        raw = _node_arg(arguments)
+        if not raw:
+            return "Provide a node label or id (accepted keys: label, node_id, id)."
+        nid, err = resolve_section_query(G, raw)
+        if nid is None:
+            return err
+        d = G.nodes[nid]
+        max_chars = _int_arg(arguments, "max_chars", DEFAULT_MAX_CHARS, min_val=1)
+        section, reason = read_section(d, section_root(Path(active_graph_path)), max_chars)
+        if section is None:
+            return sanitize_label(reason)
+        return format_section(section, sanitize_label(d.get("label", nid)))
+
     def _tool_get_neighbors(arguments: dict) -> str:
         raw = _node_arg(arguments)
         if not raw:
             return "Provide a node label or id (accepted keys: label, node_id, id)."
         label = raw
-        rel_filter = arguments.get("relation_filter", "").lower()
+        rel_filter = (arguments.get("relation_filter") or "").lower()
         nid, err = _resolve_single_node(G, label)
         if err:
             return err
@@ -763,7 +899,7 @@ def _build_server(graph_path: str):
                     f"  <-- {sanitize_label(G.nodes[nb].get('label', nb))} "
                     f"[{sanitize_label(str(rel))}] [{sanitize_label(_confidence_tag(d))}]{_edge_at(d)}"
                 )
-        budget = int(arguments.get("token_budget", 2000))
+        budget = _int_arg(arguments, "token_budget", 2000, min_val=1)
         return _cut_lines_to_budget(
             lines, budget, "Narrow with relation_filter or use get_node for a specific symbol"
         )
@@ -782,7 +918,7 @@ def _build_server(graph_path: str):
                 f"  {sanitize_label(d.get('label', n))} "
                 f"[{sanitize_label(str(d.get('source_file', '')))}]"
             )
-        budget = int(arguments.get("token_budget", 2000))
+        budget = _int_arg(arguments, "token_budget", 2000, min_val=1)
         return _cut_lines_to_budget(
             lines, budget, "Raise token_budget or use get_node for specific members"
         )
@@ -790,8 +926,9 @@ def _build_server(graph_path: str):
     def _tool_god_nodes(arguments: dict) -> str:
         from graph_fy.analyze import god_nodes as _god_nodes
         _pct = arguments.get("exclude_hubs_percentile")
+        top_n = _int_arg(arguments, "top_n", 10, min_val=0)
         nodes = _god_nodes(
-            G, top_n=int(arguments.get("top_n", 10)),
+            G, top_n=top_n,
             exclude_hubs_percentile=float(_pct) if _pct is not None else None,
         )
         lines = ["God nodes (most connected):"]
@@ -804,6 +941,9 @@ def _build_server(graph_path: str):
 
     def _tool_shortest_path(arguments: dict) -> str:
         return _shortest_path_text(G, arguments)
+
+    def _tool_import_cycles(arguments: dict) -> str:
+        return _import_cycles_text(G, arguments)
 
     def _tool_list_prs(arguments: dict) -> str:
         from graph_fy.prs import fetch_prs, fetch_worktrees, format_prs_text, _detect_default_branch
@@ -1046,12 +1186,15 @@ def _build_server(graph_path: str):
 
     _handlers = {
         "query_graph": _tool_query_graph,
+        "affected": _tool_affected,
         "get_node": _tool_get_node,
+        "get_section": _tool_get_section,
         "get_neighbors": _tool_get_neighbors,
         "get_community": _tool_get_community,
         "god_nodes": _tool_god_nodes,
         "graph_stats": _tool_graph_stats,
         "shortest_path": _tool_shortest_path,
+        "import_cycles": _tool_import_cycles,
         "list_prs": _tool_list_prs,
         "get_pr_impact": _tool_get_pr_impact,
         "triage_prs": _tool_triage_prs,

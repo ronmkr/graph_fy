@@ -397,6 +397,33 @@ def out_path(*parts: str) -> Path:
     return p
 
 
+def graph_root_for(gp: Path) -> Path:
+    """Resolve the selected graph's project without interpreting paths via CWD."""
+    for marker_name in (".graph_fy_root", ".graphify_root"):
+        try:
+            text = (gp.parent / marker_name).read_text(encoding="utf-8-sig").strip()
+            if text:
+                root = Path(text)
+                if root.is_absolute():
+                    try:
+                        resolved = root.resolve()
+                    except RuntimeError:
+                        pass
+                    else:
+                        if resolved.is_dir():
+                            return resolved
+        except (OSError, UnicodeError, ValueError):
+            pass
+
+    for out_name in (graph_fy_OUT, "graphify-out", "graphify_out"):
+        output = Path(out_name)
+        parts = output.parts
+        if (parts and not output.is_absolute() and ".." not in parts
+                and gp.parent.parts[-len(parts):] == parts):
+            return gp.parent.parents[len(parts) - 1]
+    return gp.parent
+
+
 def default_graph_json() -> str:
     """Default ``graph.json`` path under the configured output dir.
 

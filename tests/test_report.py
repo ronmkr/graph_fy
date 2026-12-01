@@ -231,3 +231,34 @@ def test_calculate_agent_readiness_scoring():
     assert res["hub_health_pct"] == 100.0
     assert res["cycle_count"] == 0
 
+
+def test_report_tolerates_invalid_confidence_scores():
+    """8820ef8a / c4c145c8: report.generate tolerates None, bool, NaN, Inf, and huge int confidence_score."""
+    G, communities, cohesion, labels, gods, surprises, detection, tokens = make_inputs()
+    G.add_edge("n_transformer", "n_attention", relation="relates_to", confidence="INFERRED", confidence_score=None)
+    G.add_edge("n_attention", "n_bert", relation="relates_to", confidence="INFERRED", confidence_score=True)
+    G.add_edge("n_bert", "n_gpt", relation="relates_to", confidence="INFERRED", confidence_score=float("nan"))
+    G.add_edge("n_gpt", "n_transformer", relation="relates_to", confidence="INFERRED", confidence_score=10**400)
+    bad_surprises = [
+        {
+            "source": "A",
+            "target": "B",
+            "relation": "calls",
+            "confidence": "INFERRED",
+            "confidence_score": "not-a-float",
+            "source_files": ["a.py", "b.py"],
+        },
+        {
+            "source": "C",
+            "target": "D",
+            "relation": "calls",
+            "confidence": "EXTRACTED",
+            "confidence_score": 0.9,
+            "source_files": ["c.py", "d.py"],
+        },
+    ]
+    report = generate(G, communities, cohesion, labels, gods, bad_surprises, detection, tokens, "./project")
+    assert "[INFERRED]" in report
+    assert "[EXTRACTED]" in report
+    assert "EXTRACTED 0.90" not in report
+

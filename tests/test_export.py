@@ -1184,3 +1184,24 @@ def test_backup_same_day_retries_missing_sidecar(tmp_path, monkeypatch, capsys):
     assert (result / "graph.json").exists()
     assert (result / "cost.json").read_text() == '{"input_tokens": 5}'
 
+
+def test_to_cypher_coerces_non_string_ids_and_labels(tmp_path):
+    """#5588: to_cypher handles integer node IDs, None labels, and non-string attributes."""
+    import networkx as nx
+    from graph_fy.export import _cap_filename
+
+    G = nx.Graph()
+    G.add_node(101, label=None, file_type=None)
+    G.add_node(202, label=202, file_type=123)
+    G.add_edge(101, 202, relation=None, confidence=None)
+
+    out = tmp_path / "graph.cypher"
+    to_cypher(G, str(out))
+    text = out.read_text(encoding="utf-8")
+    assert "MERGE (n:Unknown {id: '101'}) SET n.label = '101';" in text
+    assert "MERGE (n:Entity {id: '202'}) SET n.label = '202';" in text
+    assert "MERGE (a)-[:RELATES_TO {confidence: 'EXTRACTED'}]->(b);" in text
+
+    # #5515: _cap_filename respects byte budget even when limit <= 9
+    assert len(_cap_filename("very_long_filename_stem", limit=5).encode("utf-8")) <= 5
+

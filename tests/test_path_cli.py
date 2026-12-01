@@ -391,3 +391,39 @@ def test_explain_flags_before_positional(monkeypatch, tmp_path, capsys):
     assert "createPatchHandler" in out
     assert "calls -> validate" in out
 
+
+def test_path_avoids_sourceless_import_hub_and_rejects_unknown_words(monkeypatch, tmp_path, capsys):
+    """#5153 & #5085: shortest path prefers real files over sourceless import hubs, and
+    queries containing unknown vocabulary words fail closed instead of guessing."""
+    data = {
+        "directed": False, "multigraph": False, "graph": {},
+        "nodes": [
+            {"id": "a", "label": "Alpha", "source_file": "a.py"},
+            {"id": "hub", "label": "typing", "source_file": ""},
+            {"id": "real_mid", "label": "Middle", "source_file": "mid.py"},
+            {"id": "b", "label": "Beta", "source_file": "b.py"},
+        ],
+        "links": [
+            {"source": "a", "target": "hub", "relation": "imports", "confidence": "EXTRACTED"},
+            {"source": "hub", "target": "b", "relation": "imports", "confidence": "EXTRACTED"},
+            {"source": "a", "target": "real_mid", "relation": "imports", "confidence": "EXTRACTED"},
+            {"source": "real_mid", "target": "b", "relation": "imports", "confidence": "EXTRACTED"},
+        ],
+    }
+    gp = tmp_path / "graph.json"
+    gp.write_text(json.dumps(data))
+    out = _run(monkeypatch, gp, "Alpha", "Beta", capsys, "--undirected")
+    assert "Middle" in out
+    assert "typing" not in out
+
+    # #5085: query with an unknown word ("Alpha zzqqxx_unknown") must not match "Alpha"
+    monkeypatch.setattr(mainmod, "_check_skill_version", lambda _: None)
+    monkeypatch.setattr(
+        mainmod.sys,
+        "argv",
+        ["graph_fy", "path", "Alpha zzqqxx_unknown", "Beta", "--graph", str(gp)],
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        mainmod.main()
+    assert exc_info.value.code == 4
+

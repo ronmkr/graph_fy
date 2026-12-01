@@ -574,46 +574,36 @@ def cached_word_count(path: Path, root: Path, compute, cache_root: "Path | None"
     return wc
 
 
+def _relativized_source_value(source: str, root_resolved: Path) -> "str | None":
+    """Portable form of one ``source_file``/``definition_file`` value, or
+    ``None`` when the value must be left untouched.
+    """
+    sp = Path(source)
+    if not sp.is_absolute():
+        cwd_form = Path(os.path.abspath(sp))
+        try:
+            if cwd_form == root_resolved / sp or not cwd_form.exists():
+                return None  # already root-relative, or a ghost path
+        except OSError:
+            return None
+        sp = cwd_form
+    try:
+        rel = os.path.relpath(sp, root_resolved)
+    except (ValueError, OSError):
+        return None  # out-of-root (e.g. Windows cross-drive)
+    if rel == ".." or rel.startswith(".." + os.sep) or rel.startswith("../"):
+        return None  # escaped root — keep absolute
+    return rel.replace(os.sep, "/")
+
+
 def _relativize_source_files_in(payload: dict, root: Path) -> None:
     """Mutate ``payload`` to rewrite absolute ``source_file`` fields as
     forward-slash relative paths from ``root``.
-
-    Mirror of :func:`graph_fy.watch._relativize_source_files` so cached
-    extraction fragments persist in portable form (#777). Out-of-root paths
-    pass through unchanged.
-
-    A CWD-relative field is re-anchored too. Extractors stamp ``source_file``
-    with the path string ``extract()`` was handed, so relative inputs yield a
-    CWD-relative stamp — but the stored format is root-relative, and
-    :func:`_absolutize_source_files_in` reads it back as such. When CWD is not
-    the inferred root the two disagree and a warm hit resurrects a path that
-    names no file (``<root>/src/pages/index.astro`` for an input of
-    ``src/pages/index.astro`` under root ``<root>``). Every source_file-GATED
-    remap in ``extract()`` then misses — the file-stem prefix pass looks up
-    ``Path(source_file).resolve()`` in ``prefix_remap`` — so a warm hit keeps
-    the raw-path symbol ids a cold run canonicalizes: symbols stop sharing
-    their file node's stem, and for absolute inputs the on-disk path survives
-    into the persisted id (#2630). Only rewritten when the CWD-relative
-    reading is a real file and the root-relative reading is a different path,
-    so a fragment that already stores root-relative (a semantic subagent's,
-    see :func:`_normalize_source_file_value`) is left alone.
-
-    Only ``root`` is resolved — ``source_file`` itself is relativized
-    symbolically so in-root symlinks keep their original name rather than
-    pointing at the resolved target. Same reasoning as
-    :func:`graph_fy.detect._to_relative_for_storage`.
     """
     try:
         root_resolved = Path(root).resolve()
     except OSError:
         return
-    # raw_calls (#: Pascal/Delphi cross-file inherited-call resolution) carries
-    # source_file the same way nodes/edges/hyperedges do, so it needs the same
-    # portable-path treatment for cache entries to round-trip correctly across
-    # machines/checkout directories.
-    # definition_file (#2990) is a path into the scanned tree exactly like
-    # source_file; a cache entry keeping it absolute replayed the build host's
-    # layout on every warm hit (#3223).
     for bucket in ("nodes", "edges", "hyperedges", "raw_calls"):
         for item in payload.get(bucket, []):
             if not isinstance(item, dict):
@@ -622,24 +612,9 @@ def _relativize_source_files_in(payload: dict, root: Path) -> None:
                 source = item.get(key)
                 if not source:
                     continue
-                sp = Path(source)
-                if not sp.is_absolute():
-                    # os.path.abspath is lexical (no symlink resolution),
-                    # matching the symbolic relativization below.
-                    cwd_form = Path(os.path.abspath(sp))
-                    try:
-                        if cwd_form == root_resolved / sp or not cwd_form.exists():
-                            continue  # already root-relative, or a ghost path
-                    except OSError:
-                        continue
-                    sp = cwd_form
-                try:
-                    rel = os.path.relpath(sp, root_resolved)
-                except (ValueError, OSError):
-                    continue  # out-of-root (e.g. Windows cross-drive)
-                if rel == ".." or rel.startswith(".." + os.sep) or rel.startswith("../"):
-                    continue  # escaped root — keep absolute
-                item[key] = rel.replace(os.sep, "/")
+                rel = _relativized_source_value(source, root_resolved)
+                if rel is not None:
+                    item[key] = rel
 
 
 def _normalize_source_file_value(src: "str | Path", root_resolved: Path) -> str:
@@ -837,29 +812,9 @@ def _rewrite_strings(obj: object, fn) -> None:
             _rewrite_strings(value, fn)
 
 
-def _relativize_ids_in(payload: dict, path: "str | Path", root: Path) -> None:
-    """Replace the absolute root inside every stored id / path with the marker.
-
-    Walks the WHOLE payload rather than a list of known buckets. The id form is
-    self-identifying — a long casefolded path slug that nothing but an
-    absolute-path-derived id can start with — so this reaches carriers a
-    hand-maintained bucket list misses or has yet to grow: ``nodes[].id``,
-    ``edges[].source``/``target``, hyperedge member lists under any of their
-    aliases, ``raw_calls[].caller_nid``, ``swift_extensions[].nid``, plus the
-    path-valued ``edges[].target_file``, ``bash_sources[].source_file`` and
-    ``*_type_table.path``, which resolution passes need pointing at the current
-    root to reproduce a cold run's edges.
-
-    Call AFTER :func:`_relativize_source_files_in`: that stores ``source_file``
-    as a bare relative path (the #777 format), and running this first would
-    leave it marker-prefixed instead, churning the on-disk format for nothing.
-    """
-    id_anchors, _, path_anchors, _ = _portability_anchors(path, root)
-    if not id_anchors and not path_anchors:
-        return
-
+def _make_id_anchor_fn(id_anchors: list, path_anchors: list):
+    """Build the id/path -> marker rewriter used by both in-place and COW paths."""
     def anchor(value: str) -> str:
-        # Path form first: it requires a separator, which an id never contains.
         for a in path_anchors:
             if value == a:
                 return _ROOT_MARKER
@@ -871,8 +826,123 @@ def _relativize_ids_in(payload: dict, path: "str | Path", root: Path) -> None:
                 return _ROOT_MARKER + "_" + value[len(a) + 1:]
         return value
 
+    return anchor
+
+
+def _relativize_ids_in(payload: dict, path: "str | Path", root: Path) -> None:
+    """Replace the absolute root inside every stored id / path with the marker."""
+    id_anchors, _, path_anchors, _ = _portability_anchors(path, root)
+    if not id_anchors and not path_anchors:
+        return
+    anchor = _make_id_anchor_fn(id_anchors, path_anchors)
     _rewrite_strings(payload, anchor)
     _rewrite_id_keyed_table_keys(payload, anchor)
+
+
+def _rewrite_strings_cow(obj: object, fn):
+    """Copy-on-write counterpart of :func:`_rewrite_strings`."""
+    if isinstance(obj, dict):
+        new: "dict | None" = None
+        for key, value in obj.items():
+            if isinstance(value, str):
+                nv = fn(value)
+                if nv != value:
+                    if new is None:
+                        new = dict(obj)
+                    new[key] = nv
+            elif isinstance(value, (dict, list)):
+                nv = _rewrite_strings_cow(value, fn)
+                if nv is not value:
+                    if new is None:
+                        new = dict(obj)
+                    new[key] = nv
+        return new if new is not None else obj
+    if isinstance(obj, list):
+        new_list: "list | None" = None
+        for i, value in enumerate(obj):
+            if isinstance(value, str):
+                nv = fn(value)
+                if nv != value:
+                    if new_list is None:
+                        new_list = list(obj)
+                    new_list[i] = nv
+            elif isinstance(value, (dict, list)):
+                nv = _rewrite_strings_cow(value, fn)
+                if nv is not value:
+                    if new_list is None:
+                        new_list = list(obj)
+                    new_list[i] = nv
+        return new_list if new_list is not None else obj
+    return obj
+
+
+def _relativize_source_files_cow(payload: dict, root: Path) -> dict:
+    """Copy-on-write counterpart of :func:`_relativize_source_files_in`."""
+    try:
+        root_resolved = Path(root).resolve()
+    except OSError:
+        return payload
+    new_payload: "dict | None" = None
+    for bucket in ("nodes", "edges", "hyperedges", "raw_calls"):
+        items = payload.get(bucket)
+        if not items:
+            continue
+        new_items: "list | None" = None
+        for i, item in enumerate(items):
+            if not isinstance(item, dict):
+                continue
+            new_item: "dict | None" = None
+            for key in ("source_file", "definition_file"):
+                source = item.get(key)
+                if not source:
+                    continue
+                rel = _relativized_source_value(source, root_resolved)
+                if rel is not None and rel != source:
+                    if new_item is None:
+                        new_item = dict(item)
+                    new_item[key] = rel
+            if new_item is not None:
+                if new_items is None:
+                    new_items = list(items)
+                new_items[i] = new_item
+        if new_items is not None:
+            if new_payload is None:
+                new_payload = dict(payload)
+            new_payload[bucket] = new_items
+    return new_payload if new_payload is not None else payload
+
+
+def _relativize_ids_cow(payload: dict, path: "str | Path", root: Path) -> dict:
+    """Copy-on-write counterpart of :func:`_relativize_ids_in`."""
+    id_anchors, _, path_anchors, _ = _portability_anchors(path, root)
+    if not id_anchors and not path_anchors:
+        return payload
+    anchor = _make_id_anchor_fn(id_anchors, path_anchors)
+    new = _rewrite_strings_cow(payload, anchor)
+    if isinstance(new, dict):
+        orig_ft = payload.get("objc_field_types") if isinstance(payload, dict) else None
+        ft = new.get("objc_field_types")
+        tables = ft.get("tables") if isinstance(ft, dict) else None
+        if isinstance(tables, dict):
+            rebuilt = {
+                (anchor(k) if isinstance(k, str) else k): v for k, v in tables.items()
+            }
+            if rebuilt != tables:
+                if new is payload:
+                    new = dict(payload)
+                if new.get("objc_field_types") is orig_ft:
+                    new["objc_field_types"] = dict(orig_ft)
+                new["objc_field_types"]["tables"] = rebuilt
+    return new
+
+
+def _save_cached_on_disk(result: dict, p: Path, root: Path) -> dict:
+    """Build the portable on-disk payload for :func:`save_cached` WITHOUT
+    mutating the caller's ``result``.
+    """
+    work = _relativize_source_files_cow(result, root)
+    work = _relativize_ids_cow(work, p, root)
+    return work
 
 
 def _absolutize_ids_in(payload: dict, path: "str | Path", root: Path) -> None:
@@ -1032,6 +1102,18 @@ def _save_to_sqlite_cache(target_dir: Path, h: str, payload: dict) -> None:
         pass
 
 
+def _cache_entry_path(root: Path, kind: str, digest: str, prompt_fp: str | None = None,
+                      *, for_write: bool = False) -> Path:
+    """Prefer the hash shard within the requested semantic prompt namespace (#1709)."""
+    namespace = cache_dir(root, kind, prompt_fp)
+    flat = namespace / f"{digest}.json"
+    if kind.startswith("semantic"):
+        shard = namespace / digest[:2] / flat.name
+        if for_write or shard.is_file():
+            return shard
+    return flat
+
+
 def load_cached(path: Path, root: Path = Path("."), kind: str = "ast",
                 cache_root: Path | None = None, prompt: "str | Path | None" = None,
                 prompt_file: "str | Path | None" = None,
@@ -1041,6 +1123,7 @@ def load_cached(path: Path, root: Path = Path("."), kind: str = "ast",
 
     Cache key: SHA256 of file contents.
     Cache value: stored in fast SQLite cache.db and fallback graph_fy_out/cache/{kind}/{hash}.json.
+    Semantic entries use {hash[:2]}/{hash}.json inside their namespace.
     """
     global _legacy_semantic_hits, _corrupt_cache_entries
     location = cache_root if cache_root is not None else root
@@ -1057,9 +1140,9 @@ def load_cached(path: Path, root: Path = Path("."), kind: str = "ast",
 
     legacy_hit = False
     if result is None:
-        entry = target_dir / f"{h}.json"
+        entry = _cache_entry_path(location, kind, h, prompt_fp)
         if prompt_fp and not entry.exists() and allow_legacy:
-            legacy = cache_dir(location, kind) / f"{h}.json"
+            legacy = _cache_entry_path(location, kind, h)
             if legacy.exists():
                 entry, legacy_hit = legacy, True
         if entry.exists():
@@ -1164,18 +1247,15 @@ def save_cached(path: Path, result: dict, root: Path = Path("."), kind: str = "a
     # below would then mutate the caller's dict for real.
     on_disk = result
     if isinstance(result, dict):
-        import copy as _copy
-        on_disk = _copy.deepcopy(result)
-        _relativize_source_files_in(on_disk, root)
-        # Then replace the absolute root inside the ids and remaining paths, so
-        # the entry replays portably under any root (#2257). Strictly after the
-        # source_file pass, which owns that field's bare-relative format.
-        _relativize_ids_in(on_disk, p, root)
+        on_disk = _save_cached_on_disk(result, p, root)
     h = file_hash(p, root, cache_root=cache_root)
     location = cache_root if cache_root is not None else root
-    target_dir = cache_dir(location, kind, _resolve_prompt_fp(prompt, prompt_file))
-    entry = target_dir / f"{h}.json"
-    fd, tmp_path = tempfile.mkstemp(dir=target_dir, prefix=f"{h}.", suffix=".tmp")
+    prompt_fp = _resolve_prompt_fp(prompt, prompt_file)
+    target_dir = cache_dir(location, kind, prompt_fp)
+    entry = _cache_entry_path(location, kind, h, prompt_fp, for_write=True)
+    if kind.startswith("semantic"):
+        entry.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=entry.parent, prefix=f"{h}.", suffix=".tmp")
     try:
         os.write(fd, json.dumps(on_disk).encode())
         os.close(fd)

@@ -495,6 +495,9 @@ def _run_cli() -> None:
         print("    --graph <path>          path to graph.json (default graph_fy_out/graph.json)")
         print("  explain \"X\"             plain-language explanation of a node and its neighbors")
         print("    --graph <path>          path to graph.json (default graph_fy_out/graph.json)")
+        print("  section \"<heading>\"     read the Markdown section body for a heading node")
+        print("    --max-chars N           cap section body at N characters (default 4000)")
+        print("    --graph <path>          path to graph.json (default graph_fy_out/graph.json)")
         print("  diagnose multigraph    report same-endpoint edge collapse risk in graph.json")
         print("    --graph <path>          path to graph/extraction JSON")
         print("                            (default graph_fy_out/graph.json)")
@@ -537,6 +540,8 @@ def _run_cli() -> None:
         print("  query \"<question>\"       BFS traversal of graph.json for a question")
         print("    --dfs                   use depth-first instead of breadth-first")
         print("    --context C             explicit edge-context filter (repeatable)")
+        print("    --no-tests              exclude test files from traversal")
+        print("    --exclude REGEX         exclude source paths matching REGEX (repeatable)")
         print("    --budget N              cap output at N tokens (default 2000)")
         print("    --graph <path>          path to graph.json (default graph_fy_out/graph.json)")
         print("  affected \"X\"             reverse traversal to find nodes impacted by X")
@@ -550,6 +555,11 @@ def _run_cli() -> None:
         print("    --graph <path>          path to graph.json (default graph_fy_out/graph.json)")
         print("  god-nodes               list the most connected nodes (architectural hubs)")
         print("    --top N                 how many to show (default 10)")
+        print("    --graph <path>          path to graph.json (default graph_fy_out/graph.json)")
+        print("    --json                  emit JSON instead of text")
+        print("  cycles                  detect circular import dependencies in the graph")
+        print("    --max-length N          maximum cycle length to detect (default 5)")
+        print("    --top N                 maximum number of cycles to return (default 20)")
         print("    --graph <path>          path to graph.json (default graph_fy_out/graph.json)")
         print("    --json                  emit JSON instead of text")
         print("  stats                   report graph statistics and staleness against git HEAD")
@@ -656,7 +666,7 @@ def _run_cli() -> None:
     # (e.g. "cursor install --help" was silently installing into Cursor, #821).
     # Exempt: free-text commands (user string may contain these tokens), and
     # "install"/"uninstall" which have their own per-subcommand help handlers.
-    _FREE_TEXT_CMDS = {"query", "explain", "path", "flow", "save-result", "install", "uninstall", "describe"}
+    _FREE_TEXT_CMDS = {"query", "explain", "section", "path", "flow", "save-result", "install", "uninstall", "describe"}
     if cmd not in _FREE_TEXT_CMDS and any(a in {"-h", "--help", "-?"} for a in sys.argv[2:]):
         print(f"Run 'graph_fy --help' for full usage.")
         return

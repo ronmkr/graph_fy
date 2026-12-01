@@ -123,3 +123,57 @@ def test_query_cli_rejects_oversized_graph(monkeypatch, tmp_path, capsys):
     err = capsys.readouterr().err
     assert "exceeds" in err
     assert "byte cap" in err
+
+
+def test_query_cli_no_tests_and_exclude_flags(monkeypatch, tmp_path, capsys):
+    """#5598: --no-tests and --exclude filter out matching source_file nodes before traversal."""
+    G = nx.Graph()
+    G.add_node("n1", label="core_fn", source_file="src/core.py", source_location="L1", community=0)
+    G.add_node("n2", label="test_core_fn", source_file="tests/test_core.py", source_location="L1", community=0)
+    G.add_node("n3", label="vendor_fn", source_file="vendor/lib.py", source_location="L1", community=0)
+    G.add_edge("n1", "n2", relation="calls", confidence="EXTRACTED")
+    G.add_edge("n1", "n3", relation="calls", confidence="EXTRACTED")
+    gp = tmp_path / "graph.json"
+    gp.write_text(json.dumps(json_graph.node_link_data(G, edges="links")))
+
+    monkeypatch.setattr(mainmod, "_check_skill_version", lambda _: None)
+    monkeypatch.setattr(
+        mainmod.sys,
+        "argv",
+        ["graph_fy", "query", "core_fn", "--no-tests", "--exclude", "^vendor/", "--graph", str(gp)],
+    )
+    mainmod.main()
+    out = capsys.readouterr().out
+    assert "core_fn" in out
+    assert "test_core_fn" not in out
+    assert "vendor_fn" not in out
+
+
+def test_cycles_and_section_cli(monkeypatch, tmp_path, capsys):
+    """#5513 & #5166: `graph_fy cycles` and `graph_fy section` CLI commands."""
+    md = tmp_path / "README.md"
+    md.write_text("# Intro\nHello section world.\n\n# Next\nOther text.\n", encoding="utf-8")
+
+    G = nx.DiGraph()
+    G.add_node("a", label="a.py", source_file="a.py", file_type="code")
+    G.add_node("b", label="b.py", source_file="b.py", file_type="code")
+    G.add_node("sec_intro", label="Intro", source_file="README.md", source_location="L1", file_type="document", node_kind="heading")
+    G.add_edge("a", "b", relation="imports_from", source_file="a.py")
+    G.add_edge("b", "a", relation="imports_from", source_file="b.py")
+    out_dir = tmp_path / "graph_fy_out"
+    out_dir.mkdir()
+    gp = out_dir / "graph.json"
+    gp.write_text(json.dumps(json_graph.node_link_data(G, edges="links")), encoding="utf-8")
+
+    monkeypatch.setattr(mainmod, "_check_skill_version", lambda _: None)
+    monkeypatch.setattr(mainmod.sys, "argv", ["graph_fy", "cycles", "--graph", str(gp)])
+    mainmod.main()
+    cycles_out = capsys.readouterr().out
+    assert "a.py -> b.py -> a.py" in cycles_out
+
+    monkeypatch.setattr(mainmod.sys, "argv", ["graph_fy", "section", "Intro", "--graph", str(gp)])
+    mainmod.main()
+    sec_out = capsys.readouterr().out
+    assert "Section: Intro" in sec_out
+    assert "Hello section world." in sec_out
+    assert "Other text." not in sec_out

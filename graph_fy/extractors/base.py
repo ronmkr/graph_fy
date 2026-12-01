@@ -182,6 +182,12 @@ def _read_source_bytes(path: Path, *, warn: bool = True) -> bytes:
     return raw  # unreachable: latin-1 decodes every byte
 
 
+def _read_source_text(path: Path, *, warn: bool = True) -> str:
+    """``_read_source_bytes`` as text, for extractors that work on ``str``."""
+    text = _read_source_bytes(path, warn=warn).decode("utf-8")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 REFERENCE_CONTEXTS = frozenset({
     "field", "parameter_type", "return_type", "generic_arg", "attribute", "value", "type",
 })

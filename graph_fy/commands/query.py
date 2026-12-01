@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json as _json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -53,7 +54,7 @@ def cmd_query(
     find_graph_path_fn: Callable[[str], Path],
 ) -> int:
     """Handle `graph_fy query` command."""
-    _query_usage = 'Usage: graph_fy query "<text>" [--limit N] [--hops N] [--dfs] [--context C] [--budget N] [--graph path] [--fast-grep [target]] [--terse] [--caveman]'
+    _query_usage = 'Usage: graph_fy query "<text>" [--limit N] [--hops N] [--dfs] [--context C] [--no-tests] [--exclude REGEX] [--budget N] [--graph path] [--fast-grep [target]] [--terse] [--caveman]'
     if len(argv) < 3:
         print(_query_usage, file=sys.stderr)
         return 1
@@ -85,6 +86,8 @@ def cmd_query(
     graph_paths: list[str] = []
     graph_path = default_graph_path_fn()
     context_filters: list[str] = []
+    exclusions: list[re.Pattern[str]] = []
+    no_tests = False
     terse = "--terse" in argv or "--caveman" in argv
     verbose = "--verbose" in argv or "-v" in argv
     use_skeleton = "--skeleton" in argv
@@ -112,6 +115,23 @@ def cmd_query(
         elif args[i] == "--parallel":
             is_parallel = True
             i += 1
+        elif args[i] == "--no-tests":
+            no_tests = True
+            i += 1
+        elif args[i] == "--exclude" or args[i].startswith("--exclude="):
+            _, separator, pattern = args[i].partition("=")
+            i += 1
+            if not separator and i < len(args) and not args[i].startswith("--"):
+                pattern = args[i]
+                i += 1
+            if not pattern:
+                print("error: --exclude needs a source path regex", file=sys.stderr)
+                return 1
+            try:
+                exclusions.append(re.compile(pattern))
+            except re.error as exc:
+                print(f"error: invalid --exclude regex: {exc}", file=sys.stderr)
+                return 1
         elif args[i] == "--batch" and i + 1 < len(args):
             is_parallel = True
             batch_file = Path(args[i + 1])
@@ -305,6 +325,17 @@ def cmd_query(
                 G = json_graph.node_link_graph(_raw, edges="links")
             except TypeError:
                 G = json_graph.node_link_graph(_raw)
+            if no_tests or exclusions:
+                from graph_fy.paths import _is_test_path
+
+                excluded = []
+                for nid, node in G.nodes(data=True):
+                    source = str(node.get("source_file") or "").replace("\\", "/")
+                    if (no_tests and _is_test_path(source)) or any(rx.search(source) for rx in exclusions):
+                        excluded.append(nid)
+                if excluded:
+                    G.remove_nodes_from(excluded)
+                    G.graph.pop("_trigram_index", None)
             try:
                 from graph_fy.build import graph_has_legacy_ids as _legacy
                 if _legacy(_raw.get("nodes", [])):
@@ -344,6 +375,8 @@ def cmd_query(
         (not (as_rag_prompt or use_skeleton))
         and (
             context_filters
+            or no_tests
+            or exclusions
             or use_dfs
             or budget != 2000
             or force_text
@@ -631,6 +664,102 @@ def cmd_explain(
         question=argv[2],
         corpus=str(gp),
         nodes_returned=len(connections),
+    )
+    _touch_query_stamp(gp)
+    return 0
+
+
+def cmd_section(
+    argv: list[str],
+    default_graph_path_fn: Callable[[], str],
+    find_graph_path_fn: Callable[[str], Path],
+) -> int:
+    """Handle `graph_fy section` command."""
+    _section_usage = (
+        'Usage: graph_fy section "<heading>" | "path/file.md#<heading>" '
+        '[--max-chars N] [--graph path]'
+    )
+    if len(argv) < 3:
+        print(_section_usage, file=sys.stderr)
+        return 1
+    if len(argv) == 3 and argv[2] in ("--help", "-h"):
+        print(_section_usage)
+        return 0
+
+    from networkx.readwrite import json_graph
+    from graph_fy.serve import _is_ambiguity_refusal
+    from graph_fy.sections import (
+        DEFAULT_MAX_CHARS,
+        format_section,
+        read_section,
+        resolve_section_query,
+        section_root,
+    )
+
+    label = argv[2]
+    graph_path = default_graph_path_fn()
+    max_chars = DEFAULT_MAX_CHARS
+    args = argv[3:]
+    for i, a in enumerate(args):
+        if a in ("--graph", "-g") and i + 1 < len(args):
+            graph_path = args[i + 1]
+        elif a.startswith("--graph="):
+            graph_path = a.split("=", 1)[1]
+        elif a in ("--root", "-r", "--dir", "-d") and i + 1 < len(args):
+            graph_path = str(find_graph_path_fn(args[i + 1]))
+        elif a.startswith(("--root=", "--dir=")):
+            graph_path = str(find_graph_path_fn(a.split("=", 1)[1]))
+        elif a == "--max-chars" and i + 1 < len(args):
+            try:
+                max_chars = max(1, int(args[i + 1]))
+            except ValueError:
+                print(
+                    f"error: --max-chars needs an integer, got {args[i + 1]!r}",
+                    file=sys.stderr,
+                )
+                return 1
+        elif a.startswith("--max-chars="):
+            val = a.split("=", 1)[1]
+            try:
+                max_chars = max(1, int(val))
+            except ValueError:
+                print(
+                    f"error: --max-chars needs an integer, got {val!r}",
+                    file=sys.stderr,
+                )
+                return 1
+
+    gp = Path(graph_path).resolve()
+    if not gp.exists():
+        print(f"error: graph file not found: {gp}", file=sys.stderr)
+        return 1
+    _enforce_graph_size_cap(gp)
+    _raw = _json.loads(gp.read_text(encoding="utf-8"))
+    if "links" not in _raw and "edges" in _raw:
+        _raw = dict(_raw, links=_raw["edges"])
+    _raw = {**_raw, "directed": True}
+    try:
+        G = json_graph.node_link_graph(_raw, edges="links")
+    except TypeError:
+        G = json_graph.node_link_graph(_raw)
+
+    nid, refusal = resolve_section_query(G, label)
+    if nid is None:
+        print(refusal)
+        return 3 if _is_ambiguity_refusal(refusal) else 4
+
+    d = G.nodes[nid]
+    section, reason = read_section(d, section_root(gp), max_chars)
+    if section is None:
+        print(reason, file=sys.stderr)
+        return 1
+    print(format_section(section, str(d.get("label", nid))))
+    from graph_fy import querylog
+    querylog.log_query(
+        kind="section",
+        question=label,
+        corpus=str(gp),
+        nodes_returned=1,
     )
     _touch_query_stamp(gp)
     return 0

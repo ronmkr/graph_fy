@@ -1,10 +1,22 @@
 # generate GRAPH_REPORT.md - the human-readable audit trail
 from __future__ import annotations
+import math
 import re
 from datetime import date
 from pathlib import Path
 from typing import Any
 import networkx as nx
+
+
+def _valid_score(value: object) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            val = float(value)
+        except OverflowError:
+            return None
+        if math.isfinite(val):
+            return val
+    return None
 
 
 def _portable_root_label(root: str) -> str:
@@ -183,15 +195,34 @@ def generate(
     if community_labels:
         community_labels = {int(k) if isinstance(k, str) else k: v for k, v in community_labels.items()}
 
-    confidences = [d.get("confidence", "EXTRACTED") for _, _, d in G.edges(data=True)]
-    total = len(confidences) or 1
-    ext_pct = round(confidences.count("EXTRACTED") / total * 100)
-    inf_pct = round(confidences.count("INFERRED") / total * 100)
-    amb_pct = round(confidences.count("AMBIGUOUS") / total * 100)
+    total_edges = 0
+    ext_count = 0
+    inf_count = 0
+    amb_count = 0
+    inf_score_sum = 0.0
+    has_import_edge = False
+    ambiguous: list[tuple] = []
 
-    inf_edges = [(u, v, d) for u, v, d in G.edges(data=True) if d.get("confidence") == "INFERRED"]
-    inf_scores = [d.get("confidence_score", 0.5) for _, _, d in inf_edges]
-    inf_avg = round(sum(inf_scores) / len(inf_scores), 2) if inf_scores else None
+    for u, v, d in G.edges(data=True):
+        total_edges += 1
+        conf = d.get("confidence", "EXTRACTED")
+        if conf == "EXTRACTED":
+            ext_count += 1
+        elif conf == "INFERRED":
+            inf_count += 1
+            score = _valid_score(d.get("confidence_score"))
+            inf_score_sum += score if score is not None else 0.5
+        elif conf == "AMBIGUOUS":
+            amb_count += 1
+            ambiguous.append((u, v, d))
+        if not has_import_edge and d.get("relation") in ("imports", "imports_from"):
+            has_import_edge = True
+
+    total = total_edges or 1
+    ext_pct = round(ext_count / total * 100)
+    inf_pct = round(inf_count / total * 100)
+    amb_pct = round(amb_count / total * 100)
+    inf_avg = round(inf_score_sum / inf_count, 2) if inf_count else None
 
     lines = [
         f"# Graph Report - {_portable_root_label(root)}  ({today})",
@@ -228,16 +259,6 @@ def generate(
 
     non_empty = {cid: nodes for cid, nodes in communities.items()
                  if any(not _ifn(G, n) for n in nodes)}
-    # One predicate for every figure the report prints about itself (#3148):
-    # "thin" is real < min_community_size (ZERO real nodes included), and
-    # "shown" is what the render loop below actually renders (real >=
-    # min_community_size) - previously shown was total-thin, which also
-    # counted communities with ZERO real nodes that the loop skips,
-    # overstating the count (#2129's residual). A subsequent `0 <` guard on
-    # "thin" fixed that overcount but introduced the opposite gap: an
-    # all-file-node community (real == 0) is skipped by the SAME render loop
-    # yet was excluded from "thin" too, so it went uncounted anywhere and
-    # `shown + thin` silently undercounted `len(communities)` (#3548).
     thin_count_summary = sum(
         1 for nodes in communities.values()
         if _real_count(nodes) < min_community_size
@@ -253,15 +274,12 @@ def generate(
         f"- {G.number_of_nodes()} nodes · {G.number_of_edges()} edges · {len(communities)} communities"
         + (f" ({shown_count} shown, {thin_count_summary} thin omitted)" if thin_count_summary else ""),
         f"- Extraction: {ext_pct}% EXTRACTED · {inf_pct}% INFERRED · {amb_pct}% AMBIGUOUS"
-        + (f" · INFERRED: {len(inf_edges)} edges (avg confidence: {inf_avg})" if inf_avg is not None else ""),
+        + (f" · INFERRED: {inf_count} edges (avg confidence: {inf_avg})" if inf_avg is not None else ""),
         f"- Token cost: {token_cost.get('input', 0):,} input · {token_cost.get('output', 0):,} output",
     ]
 
-    _has_code = any(
+    _has_code = has_import_edge or any(
         d.get("file_type") == "code" for _, d in G.nodes(data=True)
-    ) or any(
-        d.get("relation") in ("imports", "imports_from")
-        for *_e, d in G.edges(data=True)
     )
     cycles = []
     if _has_code:
@@ -317,8 +335,8 @@ def generate(
             note = s.get("note", "")
             files = s.get("source_files", ["", ""])
             conf = s.get("confidence", "EXTRACTED")
-            cscore = s.get("confidence_score")
-            if conf == "INFERRED" and cscore is not None:
+            cscore = _valid_score(s.get("confidence_score")) if conf == "INFERRED" else None
+            if cscore is not None:
                 conf_tag = f"INFERRED {cscore:.2f}"
             else:
                 conf_tag = conf
@@ -353,7 +371,7 @@ def generate(
         for h in hyperedges:
             node_labels = ", ".join(h.get("nodes", []))
             conf = h.get("confidence", "INFERRED")
-            cscore = h.get("confidence_score")
+            cscore = _valid_score(h.get("confidence_score"))
             conf_tag = f"{conf} {cscore:.2f}" if cscore is not None else conf
             lines.append(f"- **{h.get('label', h.get('id', ''))}** — {node_labels} [{conf_tag}]")
 
@@ -376,7 +394,6 @@ def generate(
             f"Nodes ({len(real_nodes)}): {', '.join(display)}{suffix}",
         ]
 
-    ambiguous = [(u, v, d) for u, v, d in G.edges(data=True) if d.get("confidence") == "AMBIGUOUS"]
     if ambiguous:
         lines += ["", "## Ambiguous Edges - Review These"]
         for u, v, d in ambiguous:

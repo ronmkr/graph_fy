@@ -52,6 +52,29 @@ _MD_FRONTMATTER_MAX_LINES = 200
 # same defensive-import pattern), so the extractor must degrade rather than
 # fail.
 _MD_FM_SCALAR_RE = re.compile(r'^([A-Za-z0-9_][A-Za-z0-9_\-. ]*):\s*(.*)$')
+_MD_ATX_HEADING_RE = re.compile(r"^[ ]{0,3}(#{1,6})(?:[ \t]+(.*))?$")
+_MD_ATX_CLOSING_RE = re.compile(r"(?:^[ \t]*#+[ \t]*$|[ \t]+#+[ \t]*$)")
+_MD_FENCE_OPEN_RE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$")
+
+
+def _fence_open(line_text: str) -> "tuple[str, int] | None":
+    m = _MD_FENCE_OPEN_RE.match(line_text)
+    if not m:
+        return None
+    fence_str = m.group(1)
+    fc = fence_str[0]
+    fl = len(fence_str)
+    info = m.group(2).strip()
+    if fc == "`" and "`" in info:
+        return None
+    if info.endswith(fc * fl) and len(info) >= fl:
+        return None
+    return (fc, fl)
+
+
+def _fence_closes(line_text: str, fence: tuple[str, int]) -> bool:
+    fc, fl = fence
+    return bool(re.match(r"^[ ]{0,3}" + re.escape(fc) + r"{" + str(fl) + r",}[ \t]*$", line_text))
 
 
 def _split_frontmatter(lines: list[str]) -> tuple[list[str], int]:

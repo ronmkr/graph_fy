@@ -357,6 +357,89 @@ def cmd_god_nodes(argv: list[str], default_graph_path_fn, find_graph_path_fn) ->
     return 0
 
 
+def cmd_cycles(argv: list[str], default_graph_path_fn, find_graph_path_fn) -> int:
+    """Execute 'graph_fy cycles' (or 'import-cycles' / 'import_cycles') query."""
+    from graph_fy.affected import load_graph
+    from graph_fy.analyze import find_import_cycles, format_import_cycles_text
+
+    graph_path = default_graph_path_fn()
+    max_length = 5
+    top_n = 20
+    as_json = "--json" in argv
+    args = argv[2:]
+    i = 0
+    while i < len(args):
+        if args[i] in ("--graph", "-g") and i + 1 < len(args):
+            graph_path = args[i + 1]
+            i += 2
+        elif args[i].startswith("--graph="):
+            graph_path = args[i].split("=", 1)[1]
+            i += 1
+        elif args[i] in ("--root", "-r", "--dir", "-d") and i + 1 < len(args):
+            graph_path = str(find_graph_path_fn(args[i + 1]))
+            i += 2
+        elif args[i].startswith(("--root=", "--dir=")):
+            graph_path = str(find_graph_path_fn(args[i].split("=", 1)[1]))
+            i += 1
+        elif args[i] == "--max-length" and i + 1 < len(args):
+            try:
+                max_length = int(args[i + 1])
+            except ValueError:
+                print("error: --max-length must be an integer", file=sys.stderr)
+                return 1
+            i += 2
+        elif args[i].startswith("--max-length="):
+            try:
+                max_length = int(args[i].split("=", 1)[1])
+            except ValueError:
+                print("error: --max-length must be an integer", file=sys.stderr)
+                return 1
+            i += 1
+        elif args[i] == "--top" and i + 1 < len(args):
+            try:
+                top_n = int(args[i + 1])
+            except ValueError:
+                print("error: --top must be an integer", file=sys.stderr)
+                return 1
+            i += 2
+        elif args[i].startswith("--top="):
+            try:
+                top_n = int(args[i].split("=", 1)[1])
+            except ValueError:
+                print("error: --top must be an integer", file=sys.stderr)
+                return 1
+            i += 1
+        else:
+            i += 1
+
+    if max_length < 1:
+        print("error: --max-length must be >= 1", file=sys.stderr)
+        return 1
+    if top_n < 0:
+        print("error: --top must be >= 0", file=sys.stderr)
+        return 1
+
+    gp = Path(graph_path).resolve()
+    if not gp.exists():
+        print(f"error: graph file not found: {gp}", file=sys.stderr)
+        return 1
+    if gp.suffix != ".json":
+        print("error: graph file must be a .json file", file=sys.stderr)
+        return 1
+    try:
+        G = load_graph(gp)
+    except Exception as exc:
+        print(f"error: could not load graph: {exc}", file=sys.stderr)
+        return 1
+
+    cycles = find_import_cycles(G, max_cycle_length=max_length, top_n=top_n)
+    if as_json:
+        print(json.dumps(cycles, indent=2))
+    else:
+        print(format_import_cycles_text(cycles))
+    return 0
+
+
 def format_graph_stats(G, communities, active_graph_path: str | Path | None = None) -> str:
     """Format graph stats summary matching CLI and MCP format."""
     confs = [d.get("confidence", "EXTRACTED") for _, _, d in G.edges(data=True)]

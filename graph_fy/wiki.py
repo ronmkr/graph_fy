@@ -53,7 +53,9 @@ def _safe_filename(name: str, limit: int = 200) -> str:
     s = s.replace("(", "").replace(")", "")
     s = _UNSAFE_SLUG_CHARS.sub('_', s)
     s = s.strip('. ')
-    return s[:limit] if s else 'unnamed'
+    if not s:
+        return 'unnamed'
+    return s.encode("utf-8")[:limit].decode("utf-8", "ignore") or "_"
 
 
 def _md_link(label: str, resolver: dict[str, str]) -> str:
